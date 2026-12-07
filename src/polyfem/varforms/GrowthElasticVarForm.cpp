@@ -231,6 +231,7 @@ namespace polyfem::varform
 				|| gl.value("theta_crit", d.theta_crit) != d.theta_crit
 				|| gl.value("relag_tol", d.relag_tol) != d.relag_tol
 				|| gl.value("relag_max_updates", d.relag_max_updates) != d.relag_max_updates
+				|| gl.value("relag_relaxation", d.relag_relaxation) != d.relag_relaxation
 				|| gl.value("final_tol_factor", d.final_tol_factor) != d.final_tol_factor
 				|| gl.value("max_increment_splits", d.max_increment_splits) != d.max_increment_splits)
 				log_and_throw_error("GrowthElasticity growth_law settings are given but no threshold "
@@ -250,6 +251,7 @@ namespace polyfem::varform
 		growth_law_.theta_crit = gl.value("theta_crit", growth_law_.theta_crit);
 		growth_law_.relag_tol = gl.value("relag_tol", growth_law_.relag_tol);
 		growth_law_.relag_max_updates = gl.value("relag_max_updates", growth_law_.relag_max_updates);
+		growth_law_.relag_relaxation = gl.value("relag_relaxation", growth_law_.relag_relaxation);
 		growth_law_.final_tol_factor = gl.value("final_tol_factor", growth_law_.final_tol_factor);
 		growth_law_.max_increment_splits = gl.value("max_increment_splits", growth_law_.max_increment_splits);
 		if (growth_law_.max_increment_splits < 0)
@@ -258,6 +260,8 @@ namespace polyfem::varform
 			log_and_throw_error("growth_law relag_max_updates must be >= 0 (0 = no cap).");
 		if (!(growth_law_.relag_tol > 0))
 			log_and_throw_error("growth_law relag_tol must be positive.");
+		if (!(growth_law_.relag_relaxation >= 0) || growth_law_.relag_relaxation > 1)
+			log_and_throw_error("growth_law relag_relaxation must be in [0, 1] (0 = Aitken), got {}.", growth_law_.relag_relaxation);
 		if (!(growth_law_.final_tol_factor > 0) || growth_law_.final_tol_factor > 1)
 			log_and_throw_error("growth_law final_tol_factor must be in (0, 1], got {}.", growth_law_.final_tol_factor);
 		if (growth_law_.from_state && !(growth_law_.theta_crit > 0))
@@ -1299,8 +1303,9 @@ namespace polyfem::varform
 		if (!setup_logged_)
 		{
 			const std::string source = growth_law_.from_state
-										   ? fmt::format("from the state (theta_crit {:g}, relag cap {})", growth_law_.theta_crit,
-														 growth_law_.relag_max_updates > 0 ? std::to_string(growth_law_.relag_max_updates) : "none")
+										   ? fmt::format("from the state (theta_crit {:g}, relag cap {}, relaxation {})", growth_law_.theta_crit,
+														 growth_law_.relag_max_updates > 0 ? std::to_string(growth_law_.relag_max_updates) : "none",
+														 growth_law_.relag_relaxation > 0 ? fmt::format("fixed {:g}", growth_law_.relag_relaxation) : std::string("Aitken"))
 										   : fmt::format("given, in [{:g}, {:g}] Pa", threshold_per_element_.minCoeff(),
 														 threshold_per_element_.maxCoeff());
 			logger().info("growth_law: threshold {} over {} elements; {} increments to t = {:g}; "
@@ -1585,6 +1590,11 @@ namespace polyfem::varform
 		// omega_k = -omega_{k-1} r_{k-1}.(r_k - r_{k-1}) / |r_k - r_{k-1}|^2, clamped.
 		// Restarted (omega = 1) whenever the active set changed in between, since the
 		// map G then changes too. The fixed point is the same as without relaxation.
+		// relag_relaxation > 0 replaces this by a fixed omega on every update after the
+		// first of the increment (which builds the threshold on the elastic predictor),
+		// also when the active set changed: where the threshold is sensitive to the
+		// state and the set keeps changing, Aitken restarts at omega = 1 on every pass
+		// and the iteration can cycle.
 		constexpr double omega_min = 0.05, omega_max = 5.0;
 		Eigen::VectorXd r_prev;
 		double omega_prev = 1.0;
@@ -1624,7 +1634,9 @@ namespace polyfem::varform
 				r << par_g - threshold_parallel_, gam_g - shear_supply_;
 				const double dphi = ((par_g + gam_g) - phi_old).cwiseAbs().maxCoeff(); // |G(x) - x|, the lag
 				double omega = 1.0;
-				if (!set_changed_last_pass && r_prev.size() == r.size())
+				if (growth_law_.relag_relaxation > 0)
+					omega = n_threshold_updates > 1 ? growth_law_.relag_relaxation : 1.0;
+				else if (!set_changed_last_pass && r_prev.size() == r.size())
 				{
 					const Eigen::VectorXd dr = r - r_prev;
 					const double den = dr.squaredNorm();

@@ -557,6 +557,31 @@ TEST_CASE("growth_law_threshold_from_state", "[growth][growth_law]")
 		CHECK_THROWS(s6.init(bad, /*strict_validation=*/true));
 	}
 
+	SECTION("fixed relaxation reaches the same fixed point")
+	{
+		for (const double omega : {0.3, 1.0})
+		{
+			json fixed = args;
+			fixed["materials"]["growth_law"]["relag_relaxation"] = omega;
+			fixed["materials"]["growth_law"]["max_active_set_iterations"] = 200; // linear convergence at omega < 1
+			const GrowthRun rf = run_growth(fixed);
+			for (int a = 0; a < nv; ++a)
+				CHECK(rf.sol(3 * nv + a) == Catch::Approx(lambda * lambda / crit).epsilon(1e-6));
+			CHECK(rf.vf->growth_lag_residual().cwiseAbs().maxCoeff() < 1e-3);
+		}
+	}
+
+	SECTION("relag_relaxation outside [0, 1] is refused")
+	{
+		for (const double omega : {-0.1, 1.5})
+		{
+			json bad = args;
+			bad["materials"]["growth_law"]["relag_relaxation"] = omega;
+			State s2;
+			CHECK_THROWS(s2.init(bad, /*strict_validation=*/true));
+		}
+	}
+
 	SECTION("from_state needs theta_crit")
 	{
 		json bad = args;

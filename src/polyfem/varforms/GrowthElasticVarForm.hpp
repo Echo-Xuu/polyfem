@@ -238,6 +238,9 @@ namespace polyfem::varform
 			double theta_crit = 0;  ///< C_check in-plane elastic area stretch (from_state; else optional, lag report)
 			double relag_tol = 1.0; ///< from_state: per-pass threshold iteration tolerance [Pa]
 			int relag_max_updates = 0;
+			/// from_state: 0 = Aitken relaxation of the threshold updates; in (0, 1] =
+			/// that fixed omega on every update after the first of the increment
+			double relag_relaxation = 0;
 			/// < 1: after the active set settles, one confirmation pass with the
 			/// nonlinear gradient tolerance multiplied by this factor (1 = off)
 			double final_tol_factor = 1.0;
