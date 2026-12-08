@@ -261,7 +261,7 @@ namespace polyfem::varform
 		if (!(growth_law_.relag_tol > 0))
 			log_and_throw_error("growth_law relag_tol must be positive.");
 		if (!(growth_law_.relag_relaxation >= 0) || growth_law_.relag_relaxation > 1)
-			log_and_throw_error("growth_law relag_relaxation must be in [0, 1] (0 = Aitken), got {}.", growth_law_.relag_relaxation);
+			log_and_throw_error("growth_law relag_relaxation must be in [0, 1] (0 = automatic), got {}.", growth_law_.relag_relaxation);
 		if (!(growth_law_.final_tol_factor > 0) || growth_law_.final_tol_factor > 1)
 			log_and_throw_error("growth_law final_tol_factor must be in (0, 1], got {}.", growth_law_.final_tol_factor);
 		if (growth_law_.from_state && !(growth_law_.theta_crit > 0))
@@ -1305,7 +1305,7 @@ namespace polyfem::varform
 			const std::string source = growth_law_.from_state
 										   ? fmt::format("from the state (theta_crit {:g}, relag cap {}, relaxation {})", growth_law_.theta_crit,
 														 growth_law_.relag_max_updates > 0 ? std::to_string(growth_law_.relag_max_updates) : "none",
-														 growth_law_.relag_relaxation > 0 ? fmt::format("fixed {:g}", growth_law_.relag_relaxation) : std::string("Aitken"))
+														 growth_law_.relag_relaxation > 0 ? fmt::format("fixed {:g}", growth_law_.relag_relaxation) : std::string("automatic"))
 										   : fmt::format("given, in [{:g}, {:g}] Pa", threshold_per_element_.minCoeff(),
 														 threshold_per_element_.maxCoeff());
 			logger().info("growth_law: threshold {} over {} elements; {} increments to t = {:g}; "
@@ -1382,6 +1382,34 @@ namespace polyfem::varform
 		}
 		if (!phi_full.allFinite() || !phi_no_shear.allFinite())
 			log_and_throw_error("growth_law: non-finite C_check threshold.");
+	}
+
+	double ThresholdRelaxation::next(const Eigen::VectorXd &r, const double lag, const bool set_changed, const double fixed)
+	{
+		++n_updates;
+		double omega = 1.0;
+		if (fixed > 0)
+			omega = n_updates > 1 ? fixed : 1.0;
+		else if (!set_changed && r_prev_.size() == r.size())
+		{
+			const Eigen::VectorXd dr = r - r_prev_;
+			const double den = dr.squaredNorm();
+			if (den > 0)
+				omega = std::clamp(-omega_prev_ * r_prev_.dot(dr) / den, omega_min, omega_max);
+		}
+		else if (n_updates > 2 && r_prev_.size() == r.size())
+		{
+			if (lag >= lag_prev_ && r.dot(r_prev_) < 0)
+			{
+				omega_damp_ = std::max(omega_min, 0.5 * omega_damp_);
+				++n_halvings;
+			}
+			omega = omega_damp_;
+		}
+		r_prev_ = r;
+		omega_prev_ = omega;
+		lag_prev_ = lag;
+		return omega;
 	}
 
 	void GrowthElasticVarForm::threshold_target(const Eigen::MatrixXd &solution, const double t,
@@ -1584,20 +1612,13 @@ namespace polyfem::varform
 		std::vector<char> pinned(ng, 1);
 		bool tight = false;
 
-		// from_state: the threshold is re-evaluated on every pass's state, with Aitken
-		// dynamic relaxation of the iteration: x_{k+1} = x_k + omega_k (G(x_k) - x_k),
-		// x = (PHI_PAR, f_gamma) per element,
-		// omega_k = -omega_{k-1} r_{k-1}.(r_k - r_{k-1}) / |r_k - r_{k-1}|^2, clamped.
-		// Restarted (omega = 1) whenever the active set changed in between, since the
-		// map G then changes too. The fixed point is the same as without relaxation.
-		// relag_relaxation > 0 replaces this by a fixed omega on every update after the
-		// first of the increment (which builds the threshold on the elastic predictor),
-		// also when the active set changed: where the threshold is sensitive to the
-		// state and the set keeps changing, Aitken restarts at omega = 1 on every pass
-		// and the iteration can cycle.
-		constexpr double omega_min = 0.05, omega_max = 5.0;
-		Eigen::VectorXd r_prev;
-		double omega_prev = 1.0;
+		// from_state: the threshold is re-evaluated on every pass's state, and the
+		// iteration x_{k+1} = x_k + omega_k (G(x_k) - x_k), x = (PHI_PAR, f_gamma) per
+		// element, is relaxed by ThresholdRelaxation: Aitken's secant while the active
+		// set is unchanged, a damping factor halved on overshoot when the set changed
+		// in between (the map G then changes too), or the fixed relag_relaxation.
+		// The fixed point is the same as without relaxation.
+		ThresholdRelaxation relaxation;
 		bool set_changed_last_pass = true;
 		int n_threshold_updates = 0;
 		for (int pass = 1; pass <= growth_law_.max_active_set_iterations; ++pass)
@@ -1633,18 +1654,8 @@ namespace polyfem::varform
 				Eigen::VectorXd r(2 * n_el);
 				r << par_g - threshold_parallel_, gam_g - shear_supply_;
 				const double dphi = ((par_g + gam_g) - phi_old).cwiseAbs().maxCoeff(); // |G(x) - x|, the lag
-				double omega = 1.0;
-				if (growth_law_.relag_relaxation > 0)
-					omega = n_threshold_updates > 1 ? growth_law_.relag_relaxation : 1.0;
-				else if (!set_changed_last_pass && r_prev.size() == r.size())
-				{
-					const Eigen::VectorXd dr = r - r_prev;
-					const double den = dr.squaredNorm();
-					if (den > 0)
-						omega = std::clamp(-omega_prev * r_prev.dot(dr) / den, omega_min, omega_max);
-				}
-				r_prev = r;
-				omega_prev = omega;
+				const int n_halvings = relaxation.n_halvings;
+				const double omega = relaxation.next(r, dphi, set_changed_last_pass, growth_law_.relag_relaxation);
 				set_threshold((threshold_parallel_ + omega * r.head(n_el)).cwiseMax(0.0),
 							  shear_supply_ + omega * r.tail(n_el), clamped_g, t, omega);
 				mult += growth_node_weights_ - w_old;
@@ -1653,10 +1664,12 @@ namespace polyfem::varform
 				threshold_moved = any_free && dphi > growth_law_.relag_tol;
 				const bool cap_now = growth_law_.relag_max_updates > 0
 									 && n_threshold_updates >= growth_law_.relag_max_updates;
-				logger().info("growth step {} (t = {:g}) pass {}: threshold updated, max |d phi| {:.4g} Pa{}{}",
+				logger().info("growth step {} (t = {:g}) pass {}: threshold updated, max |d phi| {:.4g} Pa{}{}{}",
 							  step, t, pass, dphi, threshold_moved ? " (re-solving)" : "",
 							  cap_now ? fmt::format("; update cap {} reached, threshold held from here", growth_law_.relag_max_updates)
-									  : std::string());
+									  : std::string(),
+							  relaxation.n_halvings > n_halvings ? fmt::format("; overshoot across an active-set change, relaxation halved to {:.3g}", omega)
+																 : std::string());
 			}
 
 			// scale from the threshold in use (it may have just been updated)

@@ -483,7 +483,7 @@
             "from_state"
         ],
         "default": "none",
-        "doc": "none: no threshold, the growth law is off (the default; theta is prescribed or fixed). from_state: the threshold is built by the solver from the state, phi_e = max(f_par(C_check), 0) + f_gamma(C_check) at C_check of the current displacement (in-plane elastic area stretch theta_crit), re-evaluated after every active-set pass with Aitken relaxation (or a fixed relag_relaxation) until it moves by less than relag_tol, or at most relag_max_updates times per increment (the first on the elastic predictor); needs theta_crit."
+        "doc": "none: no threshold, the growth law is off (the default; theta is prescribed or fixed). from_state: the threshold is built by the solver from the state, phi_e = max(f_par(C_check), 0) + f_gamma(C_check) at C_check of the current displacement (in-plane elastic area stretch theta_crit), re-evaluated after every active-set pass with automatic relaxation (or a fixed relag_relaxation) until it moves by less than relag_tol, or at most relag_max_updates times per increment (the first on the elastic predictor); needs theta_crit."
     },
     {
         "pointer": "/growth_law/threshold/type",
@@ -579,7 +579,7 @@
         "default": 0,
         "min": 0,
         "max": 1,
-        "doc": "threshold from_state: relaxation of the threshold updates. 0 = Aitken dynamic relaxation, restarted at omega = 1 whenever the active set changed; in (0, 1] = this fixed omega on every update after the first of the increment (the first builds the threshold on the elastic predictor), also when the active set changed. A fixed omega < 1 damps an iteration that cycles where the threshold is sensitive to the state; the fixed point is the same."
+        "doc": "threshold from_state: relaxation of the threshold updates. 0 = automatic (the default): Aitken dynamic relaxation while the active set is unchanged; across a change of the active set omega = 1, halved (down to 0.05) each time the update overshoots, i.e. max |d phi_e| does not decrease and the update reverses sign, which damps an iteration that would cycle where the threshold is sensitive to the state. In (0, 1] = this fixed omega on every update after the first of the increment (the first builds the threshold on the elastic predictor). The fixed point does not depend on the relaxation."
     },
     {
         "pointer": "/growth_law/max_increment_splits",
